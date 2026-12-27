@@ -13,31 +13,49 @@ on:
   workflow_dispatch: {}
   push:
     branches: [main]
-    paths:
+    paths: &build_paths
       - 'run_app.py'
       - 'app/**'
       - 'web/**'
       - 'requirements.txt'
       - 'packaging/**'
       - '.github/workflows/build-macos.yml'
+  pull_request:
+    paths: *build_paths
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14      # Apple Silicon (M-series, arm64)
+          - runner: macos-15
             arch: apple-silicon
-          - runner: macos-13      # Intel (x86_64)
+            cpu: arm64
+            python_arch: arm64
+          - runner: macos-15-intel
             arch: intel
+            cpu: x86_64
+            python_arch: x64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
+
+      - name: Check host and Python architecture
+        run: |
+          test "$(uname -m)" = "${{ matrix.cpu }}"
+          test "$(python -c 'import platform; print(platform.machine())')" = "${{ matrix.cpu }}"
 
       - name: Install dependencies + PyInstaller
         run: |
@@ -53,6 +71,13 @@ jobs:
 
       - name: Ad-hoc sign the bundle
         run: codesign --force --deep --sign - dist/TeamupDispatch.app
+
+      - name: Verify executable architecture, signature and bundled web UI
+        run: |
+          app=dist/TeamupDispatch.app
+          lipo "$app/Contents/MacOS/TeamupDispatch" -verify_arch "${{ matrix.cpu }}"
+          codesign --verify --deep --strict "$app"
+          test -s "$app/Contents/Resources/web/index.html"
 
       - name: Assemble hand-off folder
         run: |
